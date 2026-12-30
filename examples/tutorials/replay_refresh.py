@@ -36,14 +36,14 @@ async def main():
         lambda old, now: now is not None,
         lambda old, now: now == old,
     )
-    print("When A replies     Always save   Signed in?    Same session?   Expected")
+    print("When the reply arrives   Always save   Signed in?    Same session?   Expected")
     for after, label, expected in (
         ("A", "Still in A",  ("A.new", "A.new", "A.new")),
         (None, "Logged out", ("A.new", "empty", "empty")),
         ("B", "Now in B",    ("A.new", "A.new", "B.current")),
     ):
         results = [await replay(after, rule) for rule in guards]
-        print(f"{label:<19}{results[0]:<14}{results[1]:<14}{results[2]:<16}{expected[-1]}")
+        print(f"{label:<25}{results[0]:<14}{results[1]:<14}{results[2]:<16}{expected[-1]}")
         if tuple(results) != expected:
             raise AssertionError(f"{label}: expected {expected}, got {results}")
 
