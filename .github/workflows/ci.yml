@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Engine unit tests (isolated stdlib)
+        run: python -I -B -m unittest discover -s skills/state-model-checking/scripts -p 'test_*.py' -v
+      - name: Case-study and tutorial models
+        run: |
+          for model in examples/*.py examples/tutorials/0[2-4]_*.py; do
+            python -I -B skills/state-model-checking/scripts/bfs_check.py "$model"
+          done
+          rc=0
+          out=$(python -I -B skills/state-model-checking/scripts/bfs_check.py --quick examples/tutorials/01_bug_hunt_token_refresh.py 2>&1) || rc=$?
+          test "$rc" -eq 1
+          printf '%s\n' "$out" | grep -q '\[FAIL:SAFETY\]'
+          printf '%s\n' "$out" | grep -Fq 'shortest counterexample (3 steps)'
+          python -I -B examples/tutorials/replay_refresh.py
+      - name: Installer smoke check
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export HOME="$tmp/home" CODEX_HOME="$tmp/home/.codex"
+          ./scripts/install.sh --claude --codex --cursor --antigravity --project "$tmp/proj" --with-claude
+          if ./scripts/install.sh --project "$tmp/proj"; then
+            echo 'Unexpectedly overwrote an installation without --force' >&2
+            exit 1
+          fi
+          ./scripts/install.sh --force --project "$tmp/proj" --with-claude
+          test -f "$tmp/proj/.claude/skills/state-model-checking/SKILL.md"
