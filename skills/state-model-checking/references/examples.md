@@ -119,6 +119,8 @@ If the implementation rereads the flag under the lock, the corresponding conditi
 
 An ever-increasing attempt number makes each retry look like a new state. For a real retry budget, the remaining attempts belong in the state. For an unlimited retry loop, irrelevant attempt numbers can be omitted so the cycle becomes visible. A model-only bound limits the claim to that budget.
 
+Suppose a client promises three retries. If the service always recovers on the second attempt, a client that starts with one retry already spent still passes. Track service failures separately from the client's counter. Allow three failures followed by success and require a path that delivers the result on attempt four. Starting one retry short should break that check.
+
 ```python
 if s.remaining > 0:
     yield "retry", replace(s, remaining=s.remaining - 1, pc="REQUEST")

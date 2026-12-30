@@ -11,7 +11,7 @@ The [tutorials](tutorials/README.md) are invented examples. They run with Python
 
 ## From a trace to a test
 
-I used separate Python checkers while working on [the dispatcher](https://github.com/JetBrains/compose-multiplatform-core/pull/3753) and [Hybrid Metal](https://github.com/JetBrains/compose-multiplatform-core/pull/3755). The original checkers are in the verification kits attached to the PRs. These smaller models use the common engine extracted later. Each example isolates one question, so the state counts and trace lengths differ from the original reports.
+I used separate Python checkers while working on [the dispatcher](https://github.com/JetBrains/compose-multiplatform-core/pull/3753) and [Hybrid Metal](https://github.com/JetBrains/compose-multiplatform-core/pull/3755). The verification kits attached to the PRs contain later versions of those checkers. These smaller examples use the common engine extracted afterwards. Each isolates one question, so the state counts and trace lengths differ from the original reports.
 
 ## Who spent the new frame's retries?
 
@@ -30,9 +30,38 @@ The two events that shared a display callback were adjacent in the original trac
 
 A flag that says “we need a redraw” can describe either request. In the PR, [the scene](https://github.com/JetBrains/compose-multiplatform-core/blob/c5d4d5867f93ac3ce6860e22429367695a6d7387/compose/ui/ui/src/iosMain/kotlin/androidx/compose/ui/scene/ComposeContainer.ios.kt#L337-L344) tells [the redrawer](https://github.com/JetBrains/compose-multiplatform-core/blob/c5d4d5867f93ac3ce6860e22429367695a6d7387/compose/ui/ui/src/iosMain/kotlin/androidx/compose/ui/window/MetalRedrawer.ios.kt#L48-L59) whether it has fresh content. Only a fresh update or a synchronous draw resets the counter there.
 
-[The retry model](metal_retry_budget.py) tests limits of three and five. Both catch the same two mistakes. Keeping the old count loses the new frame. Resetting it on every attempt makes an unchanged scene retry forever.
-
 A local iOS Simulator test used the PR's `onDraw` and [retry controller](https://github.com/JetBrains/compose-multiplatform-core/blob/c5d4d5867f93ac3ce6860e22429367695a6d7387/compose/ui/ui/src/iosMain/kotlin/androidx/compose/ui/window/HybridMetalRecovery.ios.kt#L285-L333). A test redrawer simulated nil drawables and fired each timer manually. After the fifth request, a fresh update got another retry and the unchanged scene stopped. Removing the fresh-update reset broke the first assertion. This tests scheduling without drawing on a GPU.
+
+### What if the counter resets to one?
+
+The [first version of this example](https://github.com/PhBogdanov/state-model-checking/blob/v0.1.0/examples/metal_retry_budget.py) always gave the new frame a drawable by its second attempt. I deliberately started its counter at one. Both configurations passed, even though the frame had lost a retry.
+
+The [updated model](metal_retry_budget.py) counts failures on the new content separately from the renderer's retry counter. With three retries, it must be possible to fail three draws and present on the fourth. With five, the sixth draw must be reachable. For unchanged content, Metal may keep failing indefinitely and the renderer must eventually stop.
+
+```bash
+python3 -I -B skills/state-model-checking/scripts/bfs_check.py examples/metal_retry_budget.py
+```
+
+Both limits catch four mistakes. Inheriting the old count or starting one short can lose the new frame. Scheduling one extra retry exceeds the limit. Resetting on every draw can keep an unchanged scene retrying forever.
+
+<details>
+<summary>Print the two failing schedules from the repository root</summary>
+
+```bash
+python3 -I -B - <<'PY'
+import sys
+sys.path[:0] = ["skills/state-model-checking/scripts", "examples"]
+from bfs_check import bfs_check
+from metal_retry_budget import build_spec, make_step
+
+for step in (make_step(inherit_retries=True), make_step(fresh_count=1)):
+    print(bfs_check(build_spec(3), step=step).format())
+PY
+```
+
+Both traces take 12 steps in the small model. The first stops after one failed draw of the new content, the second after three. In both cases the next attempt could have succeeded.
+
+</details>
 
 ## What happens after a timeout?
 

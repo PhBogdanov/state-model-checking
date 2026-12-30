@@ -786,11 +786,14 @@ class MutationAndCliGateTest(unittest.TestCase):
                 self.assertNotEqual(p_col.returncode, 0)
                 self.assertTrue((collision / "skills" / "state-model-checking" / "SKILL.md").is_file())
 
+    def load_example(self, filename):
+        examples = Path(bfs_check.__file__).resolve().parents[3] / "examples"
+        if not examples.is_dir():
+            self.skipTest("Examples are only available in a repository checkout")
+        return runpy.run_path(str(examples / filename))
+
     def test_dispatcher_rejects_failure_and_execution_in_either_order(self):
-        example = Path(bfs_check.__file__).resolve().parents[3] / "examples" / "flush_dispatcher_rollback.py"
-        if not example.is_file():
-            self.skipTest("Example is only available in a repository checkout")
-        model = runpy.run_path(str(example))
+        model = self.load_example("flush_dispatcher_rollback.py")
         broken_step = model["make_step"](unconditional_rethrow_on_reject=True)
         pop, run = "F:pop_and_mark_performing", "F:execute_and_clear_performing"
         reject, rollback = "D:host_launch_rejected", "D:rollback_under_lock"
@@ -806,6 +809,40 @@ class MutationAndCliGateTest(unittest.TestCase):
                     self.assertEqual((state.executed_count, state.dispatch_threw), (1, should_throw))
                     result = bfs_check.bfs_check(init=state, step=lambda _: [], invariants=spec.invariants)
                     self.assertEqual(result.failed_check, "no_execution_and_rejection" if should_throw else None)
+
+    def test_new_scene_gets_its_full_retry_budget(self):
+        model = self.load_example("metal_retry_budget.py")
+        draw, fail, timer = "UI:display_layer", "RQ:nil_drawable", "timer:request_display"
+        for limit in (3, 5):
+            with self.subTest(limit=limit):
+                spec = model["build_spec"](limit)
+                state = spec.init
+                for action in (draw, fail, timer) * limit:
+                    state = dict(spec.step(state))[action]
+
+                # With no new content, one more failure must stop the timer.
+                unchanged = dict(spec.step(state))[draw]
+                stopped = dict(spec.step(unchanged))[fail]
+                self.assertEqual(stopped.phase, "EXHAUSTED")
+                self.assertFalse(list(spec.step(stopped)))
+
+                fresh = dict(spec.step(state))["scene:invalidate_v2"]
+                for action in (draw, fail, timer) * limit:
+                    fresh = dict(spec.step(fresh))[action]
+                last = dict(spec.step(fresh))[draw]
+                shown = dict(spec.step(last))["RQ:drawable_available"]
+                self.assertEqual((shown.update, shown.phase), (2, "PRESENTED"))
+                self.assertTrue(spec.witnesses["new_update_uses_last_retry"](shown))
+
+    def test_retry_model_rejects_losing_even_one_attempt(self):
+        model = self.load_example("metal_retry_budget.py")
+        for spec in model["SPECS"]:
+            with self.subTest(limit=spec.init.limit):
+                broken = replace(spec, step=model["make_step"](fresh_count=1))
+                result = bfs_check.bfs_check(broken)
+                self.assertEqual((result.kind, result.failed_check), ("QUIESCENCE", "fresh_update_presented"))
+                last = result.trace[-1][1]
+                self.assertEqual((last.update, last.new_update_failures), (2, spec.init.limit))
 
     def test_repository_examples_pass_cli(self):
         script = Path(bfs_check.__file__).resolve()
@@ -854,10 +891,7 @@ class MutationAndCliGateTest(unittest.TestCase):
         self.assertEqual(replay_proc.returncode, 0, replay_proc.stdout + replay_proc.stderr)
 
     def load_tutorial(self, filename):
-        tutorials = Path(bfs_check.__file__).resolve().parents[3] / "examples" / "tutorials"
-        if not tutorials.is_dir():
-            self.skipTest("Tutorials are only available in a repository checkout")
-        return runpy.run_path(str(tutorials / filename))
+        return self.load_example(Path("tutorials") / filename)
 
     def test_refresh_succeeds_with_or_without_a_waiting_caller(self):
         model = self.load_tutorial("02_fix_verify_token_refresh.py")
