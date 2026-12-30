@@ -28,15 +28,15 @@ Model the smallest part that preserves the unresolved interaction. Record bounds
 | --- | --- |
 | Bug hunting | A `--quick` run on the current behavior. A failure is useful evidence. Keep the failing trace and check whether it can occur in real code. Respect read-only scope. |
 | Fix verification | The pre-fix model fails for the intended reason. The fixed model passes strict mode and catches the old behavior as a mutant. The same deterministic test fails before the production fix and passes after it. |
-| Design verification | A strict run covers the key windows. A deterministic test exercises each important contract. If authorized, verify sensitivity to a plausible production defect in an isolated copy. |
+| Design verification | A strict run covers the risky orderings and successful outcomes. Before code exists, record the schedules and expected results as test cases. Replay them once the implementation exists. |
 
 ## 1. Check the boundaries
 
-Read the implementation and its immediate neighbors before writing `step`. Which callers can actually enter? Can a callback run inline? Can the producer suspend, buffer, drop or conflate an update? A timestamp alone cannot establish event order.
+Read the implementation and its immediate neighbors, or the proposed design if there is no code yet. Which callers can actually enter? Can a callback run inline? Can the producer suspend, buffer, drop or conflate an update? A timestamp alone cannot establish event order.
 
-Record a short table as part of the review. Include the real code locations and flag assumptions that could change the result.
+Map each transition to a code location or design rule in a short table. Flag assumptions that could change the result.
 
-| Model transition | Code location | What makes it reachable? |
+| Model transition | Code or design rule | What makes it reachable? |
 | --- | --- | --- |
 | Reset during I/O | Worker read and reset handler | The worker releases the lock before awaiting the response. The caller can still reset the resource. |
 
@@ -49,6 +49,7 @@ The [runnable template and six modeling pitfalls](references/examples.md) show a
 - **Bounds.** Cap actors, requests and retries. Preserve identity when stale callbacks matter. A growing counter can hide a cycle by making every state unique. Report the bounds.
 - **Safety.** Define named `invariants` before writing transitions. They run in every visited state. Check functions return `True` or `None` on success and `False` or a nonempty error string on failure.
 - **Witnesses.** Require a reachable state at the hazard point, such as `s.worker_pc == "IO_CALL" and s.captured_epoch != s.epoch`. Two final flags can both be true after sequential execution. A useful negative control is to remove just the overlap from the base model and confirm `UNREACHED_WITNESS`.
+- **Successful outcomes.** For each promised success, add a witness for the observable result. A worker that discards every reply never writes stale data. Check that a fresh reply actually changes storage. If callers can share work, cover both single and shared requests. Remove the success path from the base alone and confirm the check fails.
 
 ### Termination and progress
 
@@ -88,4 +89,4 @@ Exit codes are `0` for success, `1` for a failed check, `2` for CLI or model con
 
 Safety and quiescence failures include a shortest trace. A cycle report includes a path into the cycle and one complete turn. Check the steps against the boundary table and [runtime assumptions](references/examples.md#runtime-blind-spots-beyond-sequential-python).
 
-Reproduce the schedule with the real class and relevant neighbors. Paired latches can hold a worker between reading and committing without sleeps. Assert the observable outcome. Report the trace, test result, impact and remaining assumptions. Keep unconfirmed schedules labeled as hypotheses. A short race window alone says little about the cost of a failure.
+When code exists, reproduce the schedule with the real class and relevant neighbors. Paired latches can hold a worker between reading and committing without sleeps. Assert the observable outcome. Report the trace, test result, impact and remaining assumptions. Keep unconfirmed schedules labeled as hypotheses. A short race window alone says little about the cost of a failure.

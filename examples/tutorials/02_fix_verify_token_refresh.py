@@ -61,6 +61,10 @@ def callers_settled(s: State):
     return s.leader_pc in ("DONE_OK", "DONE_FAIL") and s.waiter_pc in ("IDLE", s.leader_pc)
 
 
+def saved_fresh_token(s: State):
+    return s.session == "A" and s.token_for == "A.new" and s.leader_pc == "DONE_OK"
+
+
 SPEC = Spec(
     name="token_refresh_fix_verified",
     init=State(),
@@ -81,6 +85,8 @@ SPEC = Spec(
         "logout_during_inflight_refresh": lambda s: s.leader_pc == "IN_FLIGHT" and s.session is None,
         "new_login_before_reply": lambda s: s.leader_pc == "IN_FLIGHT" and s.session == "B",
         "second_caller_coalesced": lambda s: s.leader_pc == "IN_FLIGHT" and s.waiter_pc == "WAITING",
+        "solo_refresh_saved": lambda s: saved_fresh_token(s) and s.waiter_pc == "IDLE",
+        "shared_refresh_saved": lambda s: saved_fresh_token(s) and s.waiter_pc == "DONE_OK",
     },
 )
 

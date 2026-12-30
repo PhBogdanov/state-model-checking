@@ -2,7 +2,7 @@
 
 ## Minimal starter template
 
-A worker captures an epoch and starts I/O. A reset advances the epoch while the worker is waiting. The old result must never overwrite the new value. The model allows one reset and one worker. The block below is a complete Python file for a strict run with the [checker](../scripts/bfs_check.py).
+A worker records the current epoch before starting I/O. A reset clears the stored result and advances the epoch. The worker must save a result that is still current and discard one that predates a reset. The model allows one reset and one worker. The block below is a complete Python file for a strict run with the [checker](../scripts/bfs_check.py).
 
 ```python
 from dataclasses import dataclass, replace
@@ -12,7 +12,7 @@ from bfs_check import Mutant, Spec
 @dataclass(frozen=True)
 class State:
     epoch: int = 1
-    committed_epoch: int = 1
+    committed_epoch: int | None = None
     worker_pc: str = "IDLE"
     captured_epoch: int = 0
     can_reset: bool = True
@@ -31,7 +31,7 @@ def make_step(*, verify_epoch_on_commit: bool = True):
             yield "W:commit", replace(s, committed_epoch=next_committed, worker_pc="DONE")
 
         if s.can_reset:
-            yield "C:reset", replace(s, epoch=s.epoch + 1, committed_epoch=s.epoch + 1, can_reset=False)
+            yield "C:reset", replace(s, epoch=s.epoch + 1, committed_epoch=None, can_reset=False)
 
     return step
 
@@ -41,13 +41,14 @@ SPEC = Spec(
     init=State(),
     step=make_step(verify_epoch_on_commit=True),
     invariants={
-        "no_stale_epoch_commit": lambda s: s.committed_epoch == s.epoch,
+        "no_stale_epoch_commit": lambda s: s.committed_epoch in (None, s.epoch),
     },
     quiescence={
         "actors_finished": lambda s: s.worker_pc == "DONE" and not s.can_reset,
     },
     witnesses={
         "reset_overlapped_inflight_io": lambda s: s.worker_pc == "IO_CALL" and s.captured_epoch != s.epoch,
+        "fresh_commit": lambda s: s.worker_pc == "DONE" and s.committed_epoch == s.epoch,
     },
 )
 
@@ -94,7 +95,9 @@ def serialized(s):
 SPEC = replace(SPEC, step=serialized)
 ```
 
-The original witness now fails with `UNREACHED_WITNESS`. Substituting `both_finished` as the only witness lets strict mode pass. A mutation check alone cannot establish that the fixed model still includes the schedule.
+The overlap witness now fails with `UNREACHED_WITNESS`. Replacing it with `both_finished` lets strict mode pass. The mutant still hits the race even though the base model can no longer reach it.
+
+The second witness, `fresh_commit`, catches a different mistake. A worker that discards every result can never commit a stale one. Keeping the original mutant and removing the write from the base makes `fresh_commit` unreachable. This is why the stored result starts empty.
 
 State equality matters here too. Python dictionaries treat `1` and `True` as the same key. If a field can hold an ID or a flag, `("id", 1)` and `("flag", True)` keep the two states distinct.
 

@@ -620,7 +620,7 @@ class MutationAndCliGateTest(unittest.TestCase):
             self.assertTrue((dest / "SKILL.md").is_file())
             self.assertTrue(dest.samefile(project / ".agents" / "skills" / dest.name))
 
-    def test_starter_witness_requires_reset_during_io(self):
+    def test_starter_requires_both_overlapping_reset_and_fresh_commit(self):
         script = Path(bfs_check.__file__).resolve()
         examples_md = (script.parent.parent / "references" / "examples.md").read_text(encoding="utf-8")
         starter_code = re.search(r"```python\n(.*?)\n```", examples_md, re.S)
@@ -651,6 +651,16 @@ class MutationAndCliGateTest(unittest.TestCase):
             self.assertFalse(restricted.ok)
             self.assertEqual(restricted.base_result.kind, "UNREACHED_WITNESS")
             self.assertEqual(restricted.base_result.unreached_witnesses, ("reset_overlapped_inflight_io",))
+
+            def discard_result(state):
+                for action, target in base.step(state):
+                    if action == "W:commit":
+                        target = replace(target, committed_epoch=state.committed_epoch)
+                    yield action, target
+
+            discarded = check_mutations(replace(base, step=discard_result), model["MUTANTS"])
+            self.assertFalse(discarded.ok)
+            self.assertEqual(discarded.base_result.unreached_witnesses, ("fresh_commit",))
 
     def test_installer_safety(self):
         repo_root = Path(bfs_check.__file__).resolve().parents[3]
@@ -843,19 +853,38 @@ class MutationAndCliGateTest(unittest.TestCase):
         )
         self.assertEqual(replay_proc.returncode, 0, replay_proc.stdout + replay_proc.stderr)
 
-    def test_refresh_reply_belongs_to_the_session_that_started_it(self):
+    def load_tutorial(self, filename):
         tutorials = Path(bfs_check.__file__).resolve().parents[3] / "examples" / "tutorials"
         if not tutorials.is_dir():
             self.skipTest("Tutorials are only available in a repository checkout")
-        model = runpy.run_path(str(tutorials / "02_fix_verify_token_refresh.py"))
+        return runpy.run_path(str(tutorials / filename))
+
+    def test_refresh_succeeds_with_or_without_a_waiting_caller(self):
+        model = self.load_tutorial("02_fix_verify_token_refresh.py")
+        spec = model["SPEC"]
+        solo = dict(spec.step(spec.init))["req1:on_401_start_refresh"]
+        shared = dict(spec.step(solo))["req2:join_inflight_refresh"]
+        for pending, waiter, witness in (
+            (solo, "IDLE", "solo_refresh_saved"),
+            (shared, "DONE_OK", "shared_refresh_saved"),
+        ):
+            with self.subTest(witness=witness):
+                fresh = dict(spec.step(pending))["net:refresh_ok"]
+                self.assertEqual((fresh.session, fresh.token_for), ("A", "A.new"))
+                self.assertEqual((fresh.leader_pc, fresh.waiter_pc), ("DONE_OK", waiter))
+                broken = model["make_step"](accept_reply=lambda s: (
+                    s.session == s.captured and s.waiter_pc != pending.waiter_pc
+                ))
+                result = check_mutations(replace(spec, step=broken), model["MUTANTS"])
+                self.assertFalse(result.ok)
+                self.assertEqual(result.base_result.unreached_witnesses, (witness,))
+
+    def test_refresh_reply_belongs_to_the_session_that_started_it(self):
+        model = self.load_tutorial("02_fix_verify_token_refresh.py")
         spec = model["SPEC"]
         pending = spec.init
         for action in ("req1:on_401_start_refresh", "req2:join_inflight_refresh"):
             pending = dict(spec.step(pending))[action]
-
-        fresh = dict(spec.step(pending))["net:refresh_ok"]
-        self.assertEqual((fresh.session, fresh.token_for), ("A", "A.new"))
-        self.assertEqual((fresh.leader_pc, fresh.waiter_pc), ("DONE_OK", "DONE_OK"))
 
         for action in ("auth:logout", "auth:sign_in_B"):
             pending = dict(spec.step(pending))[action]
@@ -880,24 +909,58 @@ class MutationAndCliGateTest(unittest.TestCase):
         self.assertFalse(lost_res.ok)
         self.assertEqual((lost_res.kind, lost_res.failed_check), ("QUIESCENCE", "all_callers_settled"))
 
-        q_model = runpy.run_path(str(tutorials / "03_design_verify_queue_worker.py"))
-        q_spec = q_model["SPEC"]
+    def test_worker_delivers_a_regular_message_and_dead_letters_a_poison_message(self):
+        spec = self.load_tutorial("03_design_verify_queue_worker.py")["SPEC"]
+        for enqueue in ("producer:enqueue", "producer:enqueue_poison"):
+            with self.subTest(enqueue=enqueue):
+                state = dict(spec.step(spec.init))[enqueue]
+                first = dict(spec.step(state))["worker:take_item"]
+                first_choices = dict(spec.step(first))
+                self.assertNotIn("worker:move_to_dlq", first_choices)
+                retry = first_choices["worker:transient_fail_retry"]
+                self.assertTrue(retry.queued)
+                self.assertIsNone(retry.outcome)
+                second = dict(spec.step(retry))["worker:take_item"]
+                second_choices = dict(spec.step(second))
+                self.assertNotIn("worker:transient_fail_retry", second_choices)
+                failed = second_choices["worker:move_to_dlq"]
+                self.assertEqual((failed.queued, failed.outcome), (False, "DEAD_LETTERED"))
+                self.assertIsNone(dict(spec.step(failed))["producer:enqueue"].outcome)
+                for choices in (first_choices, second_choices):
+                    if enqueue == "producer:enqueue_poison":
+                        self.assertNotIn("worker:deliver_ok", choices)
+                    else:
+                        self.assertIn("worker:deliver_ok", choices)
+                        sent = choices["worker:deliver_ok"]
+                        self.assertEqual((sent.queued, sent.outcome), (False, "DELIVERED"))
+
+    def test_worker_requires_reachable_delivery(self):
+        model = self.load_tutorial("03_design_verify_queue_worker.py")
+        spec = model["SPEC"]
+
+        def never_deliver(s):
+            for action, nxt in spec.step(s):
+                if action != "worker:deliver_ok":
+                    yield action, nxt
+
+        result = check_mutations(replace(spec, step=never_deliver), model["MUTANTS"])
+        self.assertFalse(result.ok)
+        self.assertEqual(result.base_result.unreached_witnesses, ("ordinary_item_delivered",))
+
+    def test_worker_cannot_abandon_a_poison_message(self):
+        spec = self.load_tutorial("03_design_verify_queue_worker.py")["SPEC"]
 
         def drop_dlq(s):
-            for act, nxt in q_spec.step(s):
+            for act, nxt in spec.step(s):
                 if act == "worker:move_to_dlq":
                     continue
                 yield act, nxt
 
-        no_dlq_res = bfs_check.bfs_check(replace(q_spec, step=drop_dlq))
+        no_dlq_res = bfs_check.bfs_check(replace(spec, step=drop_dlq))
         self.assertFalse(no_dlq_res.ok)
         self.assertEqual((no_dlq_res.kind, no_dlq_res.failed_check), ("QUIESCENCE", "unexpected_terminal_state"))
 
     def test_tutorial_witnesses_require_concurrent_overlap(self):
-        tutorials_dir = Path(bfs_check.__file__).resolve().parents[3] / "examples" / "tutorials"
-        if not tutorials_dir.is_dir():
-            self.skipTest("Tutorials are only available in a repository checkout")
-
         cases = (
             (
                 "02_fix_verify_token_refresh.py",
@@ -937,7 +1000,7 @@ class MutationAndCliGateTest(unittest.TestCase):
         )
         for filename, expected_witness, drop_pred in cases:
             with self.subTest(file=filename, witness=expected_witness):
-                mod = runpy.run_path(str(tutorials_dir / filename))
+                mod = self.load_tutorial(filename)
                 base = mod["SPEC"]
 
                 def filtered_step(state, orig=base.step, pred=drop_pred):

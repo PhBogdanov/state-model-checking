@@ -38,7 +38,9 @@ python3 -I -B examples/tutorials/replay_refresh.py
 
 **Expected exit 0 for both commands.** [The fixed model](02_fix_verify_token_refresh.py) remembers which session started the work. Checking it and writing the result are one indivisible step. If storage itself can suspend, that assumption needs revisiting. A and B label separate logins, even for the same account.
 
-A second caller can share the in-flight request. If the refresh fails, that caller must also finish. The checker tries three deliberately broken versions of the transitions, called mutants.
+A second caller can share the in-flight request. If the refresh fails, that caller must also finish. On success, the model must reach a state where `A.old` has become `A.new` both with and without that second caller. Otherwise a fix that ignores every reply could look safe.
+
+The checker also tries three deliberately broken versions of the transitions, called mutants.
 
 | Change to the fix | First observable failure |
 | --- | --- |
@@ -63,7 +65,9 @@ python3 -I -B skills/state-model-checking/scripts/bfs_check.py examples/tutorial
 | Sleep without checking the pending wakeup | `observe_empty → enqueue → park`. One message is stuck and the queue is full. |
 | Keep the retry count unchanged on failure | `take_item → transient_fail_retry → take_item → …`. The worker runs forever without finishing the item. |
 
-Delivering a message or moving it to a dead-letter queue counts as progress. Retrying doesn't. The cycle check assumes no fairness. The output also lists `[UNCOVERED] attempts_bounded` because neither mutant pushes the counter outside its allowed range.
+A normal message can be delivered on either attempt. A poison message always fails and goes to the dead-letter queue after its second failure. Both outcomes free the slot and count as progress. The model remembers which happened until the next enqueue. This lets the checker catch a worker that sends every message to the dead-letter queue.
+
+Retrying counts as no progress. The cycle check assumes no fairness. The output lists `[UNCOVERED] attempts_bounded` because neither mutant pushes the counter outside its allowed range.
 
 ## 4. Try a cache
 
